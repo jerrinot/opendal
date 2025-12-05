@@ -112,7 +112,8 @@ pub unsafe extern "system" fn Java_org_apache_opendal_AsyncExecutor_disposeInter
 }
 
 pub(crate) fn make_tokio_executor(env: &mut JNIEnv, cores: usize) -> Result<Executor> {
-    let vm = env.get_java_vm().expect("JavaVM must be available");
+    let vm_start = env.get_java_vm().expect("JavaVM must be available");
+    let vm_stop = env.get_java_vm().expect("JavaVM must be available");
     let counter = AtomicUsize::new(0);
     let executor = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(cores)
@@ -122,7 +123,7 @@ pub(crate) fn make_tokio_executor(env: &mut JNIEnv, cores: usize) -> Result<Exec
         })
         .on_thread_start(move || {
             ENV.with(|cell| {
-                let mut env = vm
+                let mut env = vm_start
                     .attach_current_thread_as_daemon()
                     .expect("attach thread must succeed");
 
@@ -130,6 +131,16 @@ pub(crate) fn make_tokio_executor(env: &mut JNIEnv, cores: usize) -> Result<Exec
 
                 *cell.borrow_mut() = Some(env.get_raw());
             })
+        })
+        .on_thread_stop(move || {
+            ENV.with(|cell| {
+                *cell.borrow_mut() = None;
+            });
+            // Explicitly detach before thread exits to avoid deadlock on Windows.
+            // See: https://github.com/jni-rs/jni-rs/issues/701
+            //
+            // SAFETY: This thread was previously attached in on_thread_start.
+            unsafe { vm_stop.detach_current_thread() };
         })
         .enable_all()
         .build()
